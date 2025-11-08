@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>KlingAI Virtual Try-On Demo</title>
+  <style>
+    body { font-family: sans-serif; background: #f7fafc; padding: 20px; color:#111; }
+    .container { max-width: 800px; margin: auto; background: #fff; padding: 20px; border-radius: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+    input, button, select { padding: 8px 10px; border-radius: 8px; border: 1px solid #ccc; width: 100%; box-sizing: border-box; margin-top: 6px; }
+    label { font-weight: bold; margin-top: 12px; display: block; }
+    button { background: #0ea5a3; color: white; font-weight: 600; border: none; cursor: pointer; }
+    button:hover { background: #08918d; }
+    .preview { width: 150px; height: 200px; border: 1px dashed #aaa; display:flex; align-items:center; justify-content:center; overflow:hidden; margin-top:6px; }
+    .preview img { max-width:100%; max-height:100%; object-fit:contain; }
+    .row { display:flex; gap:20px; flex-wrap:wrap; margin-top:10px; }
+    pre { background:#0b1220; color:#cbd5e1; padding:12px; border-radius:8px; overflow:auto; }
+    .result-img { max-width:100%; border-radius:10px; margin-top:12px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h2>KlingAI Virtual Try-On Demo</h2>
+    <p>Foydalanuvchi rasm va kiyim rasmini yuklab, virtual try-on natijasini olish.</p>
+
+    <label>API Token (Authorization header uchun)</label>
+    <input id="token" placeholder="Bearer YOUR_API_KEY">
+
+    <label>Model nomi</label>
+    <select id="model">
+      <option value="kolors-virtual-try-on-v1">kolors-virtual-try-on-v1</option>
+      <option value="kolors-virtual-try-on-v1-5">kolors-virtual-try-on-v1-5</option>
+    </select>
+
+    <div class="row">
+      <div style="flex:1">
+        <label>Human Image</label>
+        <input type="file" id="humanFile" accept="image/*">
+        <div class="preview" id="humanPreview">No image</div>
+      </div>
+      <div style="flex:1">
+        <label>Cloth Image</label>
+        <input type="file" id="clothFile" accept="image/*">
+        <div class="preview" id="clothPreview">No image</div>
+      </div>
+    </div>
+
+    <button id="sendBtn">Create Try-On Task</button>
+    <button id="checkBtn" style="background:#555;">Check Last Task</button>
+
+    <div id="status"></div>
+    <div id="result"></div>
+
+    <h3>Debug Log</h3>
+    <pre id="log">Ready...</pre>
+  </div>
+
+  <script>
+    const API_BASE = "https://api-singapore.klingai.com/v1/images/kolors-virtual-try-on";
+
+    function log(...msg){
+      const el = document.getElementById('log');
+      el.textContent += '\n' + msg.map(m=>typeof m==='object'?JSON.stringify(m,null,2):m).join(' ');
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function preview(file, id){
+      const reader = new FileReader();
+      reader.onload = e => {
+        document.getElementById(id).innerHTML = `<img src="${e.target.result}">`;
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function toBase64(file){
+      return new Promise((res, rej)=>{
+        const reader = new FileReader();
+        reader.onload = ()=> {
+          const base64 = reader.result.split(',')[1]; // remove data:image/...;base64,
+          res(base64);
+        };
+        reader.onerror = rej;
+        reader.readAsDataURL(file);
+      });
+    }
+
+    document.getElementById('humanFile').onchange = e=>{
+      if(e.target.files[0]) preview(e.target.files[0], 'humanPreview');
+    };
+    document.getElementById('clothFile').onchange = e=>{
+      if(e.target.files[0]) preview(e.target.files[0], 'clothPreview');
+    };
+
+    document.getElementById('sendBtn').onclick = async ()=>{
+      const token = document.getElementById('token').value.trim();
+      if(!token){ alert("Token kiriting!"); return; }
+
+      const humanFile = document.getElementById('humanFile').files[0];
+      const clothFile = document.getElementById('clothFile').files[0];
+      if(!humanFile){ alert("Human image kerak!"); return; }
+
+      const modelName = document.getElementById('model').value;
+
+      const humanBase64 = await toBase64(humanFile);
+      const body = {
+        model_name: modelName,
+        human_image: humanBase64
+      };
+
+      if(clothFile){
+        const clothBase64 = await toBase64(clothFile);
+        body.cloth_image = clothBase64;
+      }
+
+      log("Request body keys:", Object.keys(body));
+
+      const res = await fetch(API_BASE, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": token
+        },
+        body: JSON.stringify(body)
+      });
+
+      const json = await res.json().catch(()=>null);
+      log("Response:", json);
+      if(json?.data?.task_id){
+        localStorage.setItem("tryon_task_id", json.data.task_id);
+        document.getElementById('status').textContent = `✅ Task created: ${json.data.task_id}`;
+      } else {
+        document.getElementById('status').textContent = "❌ Task create failed";
+      }
+    };
+
+    document.getElementById('checkBtn').onclick = async ()=>{
+      const token = document.getElementById('token').value.trim();
+      const id = localStorage.getItem("tryon_task_id");
+      if(!id){ alert("Avval task yarating!"); return; }
+
+      const res = await fetch(`${API_BASE}/${id}`, {
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": token
+        }
+      });
+      const json = await res.json();
+      log("Status check:", json);
+
+      if(json?.data?.task_status){
+        document.getElementById('status').textContent = `Task status: ${json.data.task_status}`;
+      }
+
+      if(json?.data?.task_status === "succeed" && json.data.task_result?.images?.length){
+        const url = json.data.task_result.images[0].url;
+        document.getElementById('result').innerHTML = `<img class="result-img" src="${url}">`;
+      } else {
+        document.getElementById('result').innerHTML = "";
+      }
+    };
+  </script>
+</body>
+</html>
